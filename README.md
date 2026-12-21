@@ -9,24 +9,15 @@ Welcome to the AI Travel Agent repository! This project demonstrates how to leve
 - **Email Automation**: Automatically generates and sends detailed travel plans to users via email.
 
 ## Getting Started
-Clone the repository, set up the virtual environment, and install the required packages
+Install Python 3.11 and Poetry, clone the repository, and install the project dependencies:
 
-1. git clone git@github.com:nirbar1985/ai-travel-agent.git
+```powershell
+git clone https://github.com/nirbar1985/ai-travel-agent.git
+cd ai-travel-agent
+poetry install --sync
+```
 
-1. ( In case you have python version 3.11.9 installed in pyenv)
-   ```shell script
-   pyenv local 3.11.9
-   ```
-
-1. Install dependencies
-    ```shell script
-    poetry install --sync
-    ```
-
-1. Enter virtual env by:
-    ```shell script
-    poetry shell
-    ```
+If Poetry is not installed, follow the [official Poetry installation instructions](https://python-poetry.org/docs/#installation).
 
 ## **Store Your API Keys**
 
@@ -48,15 +39,28 @@ Clone the repository, set up the virtual environment, and install the required p
 OpenRouter is used through the OpenAI-compatible API. Obtain an OpenRouter key at https://openrouter.ai/keys. Flight and hotel searches require a **SerpAPI** key at https://serpapi.com/manage-api-key; a Serper.dev key is not interchangeable. SendGrid is only needed if you use the email feature. LangSmith tracing is optional and disabled by default.
 
 ### How to Run the Chatbot
-To start the chatbot, run the following command:
-```
-streamlit run app.py --server.port 8502
-```
-On Windows, from the repository folder, you can run it with the project environment directly:
+Create `.env` from the example and add your API keys:
+
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.port 8502
+Copy-Item .env.example .env
 ```
+
+Start Streamlit from the repository folder:
+
+```powershell
+poetry run streamlit run app.py --server.port 8502
+```
+
+Open `http://localhost:8502` in your browser. To stop the app, press `Ctrl+C` in the terminal.
 Port `8502` avoids colliding with another local Streamlit app using the default port.
+
+### Troubleshooting
+
+- **Missing API key:** confirm `OPENROUTER_API_KEY` and `SERPAPI_API_KEY` are set in `.env`, then restart the app. OpenRouter is required for the assistant; SerpAPI is required for flight and hotel searches.
+- **Search rejected or quota reached:** check that the SerpAPI key is active and that the account has remaining quota. The app reports these conditions without exposing the key.
+- **No results or invalid dates:** use dates today or later in `YYYY-MM-DD` format; the return/check-out date must be after the outbound/check-in date.
+- **Email sending fails:** email is optional. Configure `SENDGRID_API_KEY` and use a sender address verified by SendGrid.
+- The Mermaid graph and raw tool-call arguments are not part of the application UI; the terminal only needs to show Streamlit's local address and any actionable errors.
 
 ### Using the Chatbot
 Once launched, simply enter your travel request. For example:

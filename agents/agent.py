@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import logging
 import operator
 import os
 from typing import Annotated, TypedDict
@@ -23,6 +24,7 @@ CURRENT_YEAR = datetime.datetime.now().year
 OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY')
 OPENROUTER_BASE_URL = os.getenv('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1')
 OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'deepseek/deepseek-v4.1-flash')
+logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict):
@@ -131,11 +133,12 @@ class Agent:
             raise RuntimeError('Set OPENROUTER_API_KEY in the project .env file.')
 
         self._tools = {t.name: t for t in TOOLS}
-        self._tools_llm = ChatOpenAI(
+        self._llm = ChatOpenAI(
             model=OPENROUTER_MODEL,
             api_key=OPENROUTER_API_KEY,
             base_url=OPENROUTER_BASE_URL,
-        ).bind_tools(TOOLS)
+        )
+        self._tools_llm = self._llm.bind_tools(TOOLS)
 
         builder = StateGraph(AgentState)
         builder.add_node('call_tools_llm', self.call_tools_llm)
@@ -149,8 +152,6 @@ class Agent:
         memory = MemorySaver()
         self.graph = builder.compile(checkpointer=memory, interrupt_before=['email_sender'])
 
-        print(self.graph.get_graph().draw_mermaid())
-
     @staticmethod
     def exists_action(state: AgentState):
         result = state['messages'][-1]
@@ -159,7 +160,10 @@ class Agent:
         return 'more_tools'
 
     def email_sender(self, state: AgentState):
-        print('Sending email')
+        api_key = os.environ.get('SENDGRID_API_KEY')
+        if not api_key:
+            raise RuntimeError('Set SENDGRID_API_KEY in the project .env file to send email.')
+
         email_llm = ChatOpenAI(
             model=OPENROUTER_MODEL,
             api_key=OPENROUTER_API_KEY,
@@ -168,45 +172,46 @@ class Agent:
         )
         email_message = [SystemMessage(content=EMAILS_SYSTEM_PROMPT), HumanMessage(content=state['messages'][-1].content)]
         email_response = email_llm.invoke(email_message)
-        print('Email content:', email_response.content)
 
         message = Mail(from_email=os.environ['FROM_EMAIL'], to_emails=os.environ['TO_EMAIL'], subject=os.environ['EMAIL_SUBJECT'],
                        html_content=email_response.content)
-        try:
-            sg = SendGridAPIClient(os.environ.get('SENDGRID_API_KEY'))
-            response = sg.send(message)
-            print(response.status_code)
-            print(response.body)
-            print(response.headers)
-        except Exception as e:
-            print(str(e))
+        response = SendGridAPIClient(api_key).send(message)
+        if not 200 <= response.status_code < 300:
+            raise RuntimeError(f'SendGrid did not accept the email (HTTP {response.status_code}).')
+        logger.info('Travel email accepted by SendGrid (HTTP %s).', response.status_code)
 
     def call_tools_llm(self, state: AgentState):
         messages = state['messages']
         messages = [SystemMessage(content=TOOLS_SYSTEM_PROMPT)] + messages
-        message = self._tools_llm.invoke(messages)
+        previous_tool_error = any(
+            self._is_tool_error(item)
+            for item in state['messages']
+            if isinstance(item, ToolMessage)
+        )
+        llm = self._llm if previous_tool_error else self._tools_llm
+        message = llm.invoke(messages)
         return {'messages': [message]}
+
+    @staticmethod
+    def _is_tool_error(message):
+        try:
+            result = json.loads(message.content)
+        except (TypeError, json.JSONDecodeError):
+            return False
+        return isinstance(result, dict) and bool(result.get('error'))
 
     def invoke_tools(self, state: AgentState):
         tool_calls = state['messages'][-1].tool_calls
         results = []
         for t in tool_calls:
-            safe_call = {key: value for key, value in t.items() if key != 'id'}
-            if isinstance(safe_call.get('args'), dict):
-                safe_call['args'] = dict(safe_call['args'])
-                params = safe_call['args'].get('params')
-                if isinstance(params, dict):
-                    safe_call['args']['params'] = {
-                        key: value for key, value in params.items()
-                        if key not in ('api_key', 'departure_token', 'booking_token')
-                    }
-            print(f'Calling: {safe_call}')
+            logger.info('Calling travel search tool: %s', t['name'])
             if not t['name'] in self._tools:  # check for bad tool name from LLM
-                print('\n ....bad tool name....')
-                result = 'bad tool name, retry'  # instruct LLM to retry if bad
+                result = {
+                    'error': f'Unsupported travel search tool: {t["name"]}.',
+                    'code': 'invalid_tool',
+                }
             else:
                 result = self._tools[t['name']].invoke(t['args'])
             content = json.dumps(result, ensure_ascii=False, default=str) if isinstance(result, (dict, list)) else str(result)
             results.append(ToolMessage(tool_call_id=t['id'], name=t['name'], content=content))
-        print('Back to the model!')
         return {'messages': results}

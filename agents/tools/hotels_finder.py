@@ -6,6 +6,7 @@ from langchain.pydantic_v1 import BaseModel, Field
 from langchain_core.tools import tool
 
 from agents.tools.serpapi_utils import safe_serpapi_error
+from agents.tools.validation import validate_date_range
 
 # from pydantic import BaseModel, Field
 
@@ -35,8 +36,23 @@ def hotels_finder(params: HotelsInput):
         dict: Hotel search results.
     '''
 
+    date_error = validate_date_range(
+        params.check_in_date, params.check_out_date, 'Check-in date', 'Check-out date'
+    )
+    if date_error:
+        return {'error': date_error, 'code': 'invalid_dates'}
+    if not params.q or not params.q.strip():
+        return {'error': 'Enter a destination or hotel location to search.', 'code': 'invalid_location'}
+
+    api_key = os.environ.get('SERPAPI_API_KEY')
+    if not api_key:
+        return {
+            'error': 'Set SERPAPI_API_KEY in the project .env file to search for hotels.',
+            'code': 'missing_api_key',
+        }
+
     params = {
-        'api_key': os.environ.get('SERPAPI_API_KEY'),
+        'api_key': api_key,
         'engine': 'google_hotels',
         'hl': 'en',
         'gl': 'us',
@@ -54,6 +70,9 @@ def hotels_finder(params: HotelsInput):
     try:
         search = serpapi.search(params)
         results = search.data
-        return results['properties'][:5]
+        properties = results.get('properties', [])
+        if not properties:
+            return {'error': 'No hotel options were found for this location and date range.', 'code': 'no_results'}
+        return properties[:5]
     except Exception as e:
         return safe_serpapi_error(e)

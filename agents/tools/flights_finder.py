@@ -7,6 +7,7 @@ from langchain.pydantic_v1 import BaseModel, Field
 from langchain_core.tools import tool
 
 from agents.tools.serpapi_utils import safe_serpapi_error
+from agents.tools.validation import validate_date_range, validate_iata_code
 
 
 class FlightsInput(BaseModel):
@@ -40,13 +41,33 @@ def flights_finder(params: FlightsInput):
         dict: Flight search results.
     '''
 
+    date_error = validate_date_range(
+        params.outbound_date, params.return_date, 'Outbound date', 'Return date'
+    )
+    if date_error:
+        return {'error': date_error, 'code': 'invalid_dates'}
+    for airport, label in (
+        (params.departure_airport, 'Departure airport'),
+        (params.arrival_airport, 'Arrival airport'),
+    ):
+        airport_error = validate_iata_code(airport, label)
+        if airport_error:
+            return {'error': airport_error, 'code': 'invalid_airport'}
+
+    api_key = os.environ.get('SERPAPI_API_KEY')
+    if not api_key:
+        return {
+            'error': 'Set SERPAPI_API_KEY in the project .env file to search for flights.',
+            'code': 'missing_api_key',
+        }
+
     params = {
-        'api_key': os.environ.get('SERPAPI_API_KEY'),
+        'api_key': api_key,
         'engine': 'google_flights',
         'hl': 'en',
         'gl': 'us',
-        'departure_id': params.departure_airport,
-        'arrival_id': params.arrival_airport,
+        'departure_id': params.departure_airport.upper(),
+        'arrival_id': params.arrival_airport.upper(),
         'outbound_date': params.outbound_date,
         'return_date': params.return_date,
         'currency': 'USD',
@@ -64,7 +85,10 @@ def flights_finder(params: FlightsInput):
             outbound_options = outbound_options + search.data.get('other_flights', [])
         outbound_options = outbound_options[:3]
         if not outbound_options:
-            return {'error': 'SerpAPI returned no outbound flight options.'}
+            return {
+                'error': 'No outbound flight options were found for these dates and airports.',
+                'code': 'no_results',
+            }
 
         if not params['return_date']:
             return {'outbound_flights': [_public_flight(flight) for flight in outbound_options]}
